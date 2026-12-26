@@ -1,0 +1,1542 @@
+<!DOCTYPE html>
+<html lang="es"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Jugando y Bailando por Colombia</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Tone.js para efectos de sonido y ritmos interactivos -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js" crossorigin="anonymous"></script>
+    <!-- Google Fonts: Fredoka y Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;600;700&amp;family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 50%, #e0f2fe 100%);
+            min-height: 100vh;
+        }
+        h1, h2, h3, .font-playful {
+            font-family: 'Fredoka', sans-serif;
+        }
+        /* Animaciones suaves */
+        @keyframes float {
+            0%, 100% { transform: translateY(0px); }
+            50% { transform: translateY(-6px); }
+        }
+        .animate-float {
+            animation: float 3s ease-in-out infinite;
+        }
+        @keyframes pulse-scale {
+            0%, 100% { transform: scale(1); }
+            50% { transform: scale(1.05); }
+        }
+        .dance-active {
+            animation: pulse-scale 0.35s ease-in-out;
+            box-shadow: 0 0 20px rgba(245, 158, 11, 0.7);
+        }
+        .tricolor-bar {
+            background: linear-gradient(90deg, #FCD116 0%, #FCD116 50%, #003893 50%, #003893 75%, #CE1126 75%, #CE1126 100%);
+        }
+    </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.fixed{position:fixed}.bottom-6{bottom:1.5rem}.right-6{right:1.5rem}.z-50{z-index:50}.mx-auto{margin-left:auto;margin-right:auto}.mb-2{margin-bottom:0.5rem}.mb-3{margin-bottom:0.75rem}.mb-4{margin-bottom:1rem}.mb-5{margin-bottom:1.25rem}.mb-6{margin-bottom:1.5rem}.mb-8{margin-bottom:2rem}.mt-3{margin-top:0.75rem}.mt-4{margin-top:1rem}.mt-8{margin-top:2rem}.mb-0\.5{margin-bottom:0.125rem}.mb-1{margin-bottom:0.25rem}.mt-0\.5{margin-top:0.125rem}.mt-5{margin-top:1.25rem}.block{display:block}.flex{display:flex}.inline-flex{display:inline-flex}.grid{display:grid}.hidden{display:none}.h-2{height:0.5rem}.h-6{height:1.5rem}.min-h-\[130px\]{min-height:130px}.w-full{width:100%}.max-w-2xl{max-width:42rem}.max-w-3xl{max-width:48rem}.max-w-6xl{max-width:72rem}.max-w-md{max-width:28rem}.scale-\[1\.02\]{--tw-scale-x:1.02;--tw-scale-y:1.02;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.grid-cols-1{grid-template-columns:repeat(1, minmax(0, 1fr))}.grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-center{align-items:center}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-1{gap:0.25rem}.gap-2{gap:0.5rem}.gap-3{gap:0.75rem}.gap-4{gap:1rem}.gap-6{gap:1.5rem}.space-y-3 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.75rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.75rem * var(--tw-space-y-reverse))}.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.rounded-2xl{border-radius:1rem}.rounded-3xl{border-radius:1.5rem}.rounded-full{border-radius:9999px}.rounded-xl{border-radius:0.75rem}.border{border-width:1px}.border-2{border-width:2px}.border-b-4{border-bottom-width:4px}.border-t{border-top-width:1px}.border-amber-200{--tw-border-opacity:1;border-color:rgb(253 230 138 / var(--tw-border-opacity, 1))}.border-amber-600{--tw-border-opacity:1;border-color:rgb(217 119 6 / var(--tw-border-opacity, 1))}.border-blue-700{--tw-border-opacity:1;border-color:rgb(29 78 216 / var(--tw-border-opacity, 1))}.border-emerald-700{--tw-border-opacity:1;border-color:rgb(4 120 87 / var(--tw-border-opacity, 1))}.border-red-700{--tw-border-opacity:1;border-color:rgb(185 28 28 / var(--tw-border-opacity, 1))}.border-slate-200{--tw-border-opacity:1;border-color:rgb(226 232 240 / var(--tw-border-opacity, 1))}.border-slate-100{--tw-border-opacity:1;border-color:rgb(241 245 249 / var(--tw-border-opacity, 1))}.border-transparent{border-color:transparent}.bg-amber-100{--tw-bg-opacity:1;background-color:rgb(254 243 199 / var(--tw-bg-opacity, 1))}.bg-amber-400{--tw-bg-opacity:1;background-color:rgb(251 191 36 / var(--tw-bg-opacity, 1))}.bg-amber-50{--tw-bg-opacity:1;background-color:rgb(255 251 235 / var(--tw-bg-opacity, 1))}.bg-amber-500{--tw-bg-opacity:1;background-color:rgb(245 158 11 / var(--tw-bg-opacity, 1))}.bg-blue-100{--tw-bg-opacity:1;background-color:rgb(219 234 254 / var(--tw-bg-opacity, 1))}.bg-blue-500{--tw-bg-opacity:1;background-color:rgb(59 130 246 / var(--tw-bg-opacity, 1))}.bg-blue-600{--tw-bg-opacity:1;background-color:rgb(37 99 235 / var(--tw-bg-opacity, 1))}.bg-emerald-500{--tw-bg-opacity:1;background-color:rgb(16 185 129 / var(--tw-bg-opacity, 1))}.bg-orange-500{--tw-bg-opacity:1;background-color:rgb(249 115 22 / var(--tw-bg-opacity, 1))}.bg-red-500{--tw-bg-opacity:1;background-color:rgb(239 68 68 / var(--tw-bg-opacity, 1))}.bg-slate-100{--tw-bg-opacity:1;background-color:rgb(241 245 249 / var(--tw-bg-opacity, 1))}.bg-slate-50{--tw-bg-opacity:1;background-color:rgb(248 250 252 / var(--tw-bg-opacity, 1))}.bg-slate-700{--tw-bg-opacity:1;background-color:rgb(51 65 85 / var(--tw-bg-opacity, 1))}.bg-slate-900{--tw-bg-opacity:1;background-color:rgb(15 23 42 / var(--tw-bg-opacity, 1))}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255 / var(--tw-bg-opacity, 1))}.bg-white\/80{background-color:rgb(255 255 255 / 0.8)}.bg-emerald-100{--tw-bg-opacity:1;background-color:rgb(209 250 229 / var(--tw-bg-opacity, 1))}.bg-gradient-to-br{background-image:linear-gradient(to bottom right, var(--tw-gradient-stops))}.bg-gradient-to-r{background-image:linear-gradient(to right, var(--tw-gradient-stops))}.from-amber-400{--tw-gradient-from:#fbbf24 var(--tw-gradient-from-position);--tw-gradient-to:rgb(251 191 36 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-amber-500{--tw-gradient-from:#f59e0b var(--tw-gradient-from-position);--tw-gradient-to:rgb(245 158 11 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-blue-500{--tw-gradient-from:#3b82f6 var(--tw-gradient-from-position);--tw-gradient-to:rgb(59 130 246 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-emerald-400{--tw-gradient-from:#34d399 var(--tw-gradient-from-position);--tw-gradient-to:rgb(52 211 153 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-emerald-500{--tw-gradient-from:#10b981 var(--tw-gradient-from-position);--tw-gradient-to:rgb(16 185 129 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-rose-500{--tw-gradient-from:#f43f5e var(--tw-gradient-from-position);--tw-gradient-to:rgb(244 63 94 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.via-blue-700{--tw-gradient-to:rgb(29 78 216 / 0)  var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), #1d4ed8 var(--tw-gradient-via-position), var(--tw-gradient-to)}.to-indigo-600{--tw-gradient-to:#4f46e5 var(--tw-gradient-to-position)}.to-orange-500{--tw-gradient-to:#f97316 var(--tw-gradient-to-position)}.to-red-600{--tw-gradient-to:#dc2626 var(--tw-gradient-to-position)}.to-teal-500{--tw-gradient-to:#14b8a6 var(--tw-gradient-to-position)}.to-teal-600{--tw-gradient-to:#0d9488 var(--tw-gradient-to-position)}.to-green-600{--tw-gradient-to:#16a34a var(--tw-gradient-to-position)}.bg-clip-text{-webkit-background-clip:text;background-clip:text}.p-2\.5{padding:0.625rem}.p-4{padding:1rem}.p-5{padding:1.25rem}.p-6{padding:1.5rem}.p-3{padding:0.75rem}.p-3\.5{padding:0.875rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.px-4{padding-left:1rem;padding-right:1rem}.px-5{padding-left:1.25rem;padding-right:1.25rem}.px-6{padding-left:1.5rem;padding-right:1.5rem}.py-1{padding-top:0.25rem;padding-bottom:0.25rem}.py-1\.5{padding-top:0.375rem;padding-bottom:0.375rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}.py-6{padding-top:1.5rem;padding-bottom:1.5rem}.pt-4{padding-top:1rem}.text-left{text-align:left}.text-center{text-align:center}.text-2xl{font-size:1.5rem;line-height:2rem}.text-3xl{font-size:1.875rem;line-height:2.25rem}.text-4xl{font-size:2.25rem;line-height:2.5rem}.text-lg{font-size:1.125rem;line-height:1.75rem}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xl{font-size:1.25rem;line-height:1.75rem}.text-xs{font-size:0.75rem;line-height:1rem}.text-\[11px\]{font-size:11px}.font-bold{font-weight:700}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.leading-tight{line-height:1.25}.tracking-tight{letter-spacing:-0.025em}.tracking-wide{letter-spacing:0.025em}.text-slate-800{--tw-text-opacity:1;color:rgb(30 41 59 / var(--tw-text-opacity, 1))}.text-amber-700{--tw-text-opacity:1;color:rgb(180 83 9 / var(--tw-text-opacity, 1))}.text-amber-800{--tw-text-opacity:1;color:rgb(146 64 14 / var(--tw-text-opacity, 1))}.text-blue-700{--tw-text-opacity:1;color:rgb(29 78 216 / var(--tw-text-opacity, 1))}.text-slate-500{--tw-text-opacity:1;color:rgb(100 116 139 / var(--tw-text-opacity, 1))}.text-slate-600{--tw-text-opacity:1;color:rgb(71 85 105 / var(--tw-text-opacity, 1))}.text-slate-700{--tw-text-opacity:1;color:rgb(51 65 85 / var(--tw-text-opacity, 1))}.text-slate-900{--tw-text-opacity:1;color:rgb(15 23 42 / var(--tw-text-opacity, 1))}.text-transparent{color:transparent}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.text-amber-900{--tw-text-opacity:1;color:rgb(120 53 15 / var(--tw-text-opacity, 1))}.text-emerald-800{--tw-text-opacity:1;color:rgb(6 95 70 / var(--tw-text-opacity, 1))}.underline{-webkit-text-decoration-line:underline;text-decoration-line:underline}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.opacity-90{opacity:0.9}.opacity-85{opacity:0.85}.shadow-md{--tw-shadow:0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 4px 6px -1px var(--tw-shadow-color), 0 2px 4px -2px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-sm{--tw-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:0 1px 2px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-xl{--tw-shadow:0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color), 0 8px 10px -6px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.backdrop-blur{--tw-backdrop-blur:blur(8px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.transition-all{transition-property:all;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-transform{transition-property:transform;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.hover\:border-amber-300:hover{--tw-border-opacity:1;border-color:rgb(252 211 77 / var(--tw-border-opacity, 1))}.hover\:border-blue-300:hover{--tw-border-opacity:1;border-color:rgb(147 197 253 / var(--tw-border-opacity, 1))}.hover\:bg-amber-500:hover{--tw-bg-opacity:1;background-color:rgb(245 158 11 / var(--tw-bg-opacity, 1))}.hover\:bg-amber-600:hover{--tw-bg-opacity:1;background-color:rgb(217 119 6 / var(--tw-bg-opacity, 1))}.hover\:bg-blue-600:hover{--tw-bg-opacity:1;background-color:rgb(37 99 235 / var(--tw-bg-opacity, 1))}.hover\:bg-blue-700:hover{--tw-bg-opacity:1;background-color:rgb(29 78 216 / var(--tw-bg-opacity, 1))}.hover\:bg-emerald-600:hover{--tw-bg-opacity:1;background-color:rgb(5 150 105 / var(--tw-bg-opacity, 1))}.hover\:bg-orange-600:hover{--tw-bg-opacity:1;background-color:rgb(234 88 12 / var(--tw-bg-opacity, 1))}.hover\:bg-red-600:hover{--tw-bg-opacity:1;background-color:rgb(220 38 38 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-200:hover{--tw-bg-opacity:1;background-color:rgb(226 232 240 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-800:hover{--tw-bg-opacity:1;background-color:rgb(30 41 59 / var(--tw-bg-opacity, 1))}.hover\:bg-blue-50:hover{--tw-bg-opacity:1;background-color:rgb(239 246 255 / var(--tw-bg-opacity, 1))}.hover\:from-amber-500:hover{--tw-gradient-from:#f59e0b var(--tw-gradient-from-position);--tw-gradient-to:rgb(245 158 11 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.hover\:from-blue-600:hover{--tw-gradient-from:#2563eb var(--tw-gradient-from-position);--tw-gradient-to:rgb(37 99 235 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.hover\:from-emerald-500:hover{--tw-gradient-from:#10b981 var(--tw-gradient-from-position);--tw-gradient-to:rgb(16 185 129 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.hover\:from-emerald-600:hover{--tw-gradient-from:#059669 var(--tw-gradient-from-position);--tw-gradient-to:rgb(5 150 105 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.hover\:from-rose-600:hover{--tw-gradient-from:#e11d48 var(--tw-gradient-from-position);--tw-gradient-to:rgb(225 29 72 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.hover\:to-indigo-700:hover{--tw-gradient-to:#4338ca var(--tw-gradient-to-position)}.hover\:to-orange-600:hover{--tw-gradient-to:#ea580c var(--tw-gradient-to-position)}.hover\:to-red-700:hover{--tw-gradient-to:#b91c1c var(--tw-gradient-to-position)}.hover\:to-teal-600:hover{--tw-gradient-to:#0d9488 var(--tw-gradient-to-position)}.hover\:to-teal-700:hover{--tw-gradient-to:#0f766e var(--tw-gradient-to-position)}.hover\:text-slate-800:hover{--tw-text-opacity:1;color:rgb(30 41 59 / var(--tw-text-opacity, 1))}.hover\:opacity-95:hover{opacity:0.95}.hover\:shadow-md:hover{--tw-shadow:0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 4px 6px -1px var(--tw-shadow-color), 0 2px 4px -2px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.active\:translate-y-1:active{--tw-translate-y:0.25rem;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.active\:scale-95:active{--tw-scale-x:.95;--tw-scale-y:.95;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.active\:border-b-0:active{border-bottom-width:0px}.group:hover .group-hover\:scale-110{--tw-scale-x:1.1;--tw-scale-y:1.1;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}@media (min-width: 640px){.sm\:mb-8{margin-bottom:2rem}.sm\:grid-cols-3{grid-template-columns:repeat(3, minmax(0, 1fr))}.sm\:grid-cols-4{grid-template-columns:repeat(4, minmax(0, 1fr))}.sm\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.sm\:gap-4{gap:1rem}.sm\:p-8{padding:2rem}.sm\:p-5{padding:1.25rem}.sm\:py-8{padding-top:2rem;padding-bottom:2rem}.sm\:text-3xl{font-size:1.875rem;line-height:2.25rem}.sm\:text-5xl{font-size:3rem;line-height:1}.sm\:text-base{font-size:1rem;line-height:1.5rem}.sm\:text-sm{font-size:0.875rem;line-height:1.25rem}.sm\:text-2xl{font-size:1.5rem;line-height:2rem}.sm\:text-4xl{font-size:2.25rem;line-height:2.5rem}}@media (min-width: 1024px){.lg\:col-span-5{grid-column:span 5 / span 5}.lg\:col-span-7{grid-column:span 7 / span 7}.lg\:grid-cols-12{grid-template-columns:repeat(12, minmax(0, 1fr))}}</style></head>
+<body class="text-slate-800 antialiased">
+
+    <!-- Barra tricolor superior -->
+    <div class="tricolor-bar h-2 w-full"></div>
+
+    <!-- Contenedor principal -->
+    <div class="max-w-6xl mx-auto px-4 py-6 sm:py-8">
+
+        <!-- Encabezado -->
+        <header class="text-center mb-6 sm:mb-8">
+            <div class="inline-flex items-center gap-2 bg-white/80 backdrop-blur px-4 py-1.5 rounded-full shadow-sm border border-amber-200 mb-3">
+                <span class="text-xl animate-float">🇨🇴</span>
+                <span class="text-xs sm:text-sm font-semibold text-amber-700 tracking-wide uppercase">Aventura Cultural y Musical</span>
+            </div>
+            <h1 class="text-3xl sm:text-5xl font-bold text-slate-900 tracking-tight mb-2">
+                Jugando y Bailando por <span class="text-transparent bg-clip-text bg-gradient-to-r from-amber-500 via-blue-700 to-red-600">Colombia</span>
+            </h1>
+            <p class="text-slate-600 text-sm sm:text-base max-w-2xl mx-auto">
+                Explora las 6 regiones de nuestro país, escucha sus ritmos tradicionales, responde la trivia cultural y sigue el ritmo en el juego de baile.
+            </p>
+            <div class="mt-4">
+                <button onclick="downloadHtmlResource()" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-playful font-semibold text-sm shadow-md transition-all active:scale-95">
+                    ⬇️ Descargar recurso (.html)
+                </button>
+            </div>
+        </header>
+
+        <!-- Barra de puntaje y progreso -->
+        <div class="flex flex-wrap items-center justify-between gap-3 bg-white rounded-2xl p-4 shadow-sm border border-slate-200 mb-6">
+            <div class="flex items-center gap-3">
+                <div class="bg-amber-100 text-amber-700 p-2.5 rounded-xl font-bold text-lg">⭐</div>
+                <div>
+                    <p class="text-xs text-slate-500 font-medium">Estrellas ganadas</p>
+                    <p id="scoreDisplay" class="text-xl font-playful font-bold text-slate-900">0</p>
+                </div>
+            </div>
+            <div class="flex flex-wrap gap-2" id="navTabs">
+                <button onclick="switchTab('regiones')" data-tab="regiones" class="tab-btn px-4 py-2.5 rounded-xl font-playful font-semibold text-sm transition-all bg-blue-600 text-white shadow-md">
+                    🗺️ Regiones
+                </button>
+                <button onclick="switchTab('ritmos')" data-tab="ritmos" class="tab-btn px-4 py-2.5 rounded-xl font-playful font-semibold text-sm transition-all bg-slate-100 text-slate-700 hover:bg-slate-200">
+                    🥁 Ritmos
+                </button>
+                <button onclick="switchTab('trivia')" data-tab="trivia" class="tab-btn px-4 py-2.5 rounded-xl font-playful font-semibold text-sm transition-all bg-slate-100 text-slate-700 hover:bg-slate-200">
+                    🎯 Trivia
+                </button>
+                <button onclick="switchTab('baile')" data-tab="baile" class="tab-btn px-4 py-2.5 rounded-xl font-playful font-semibold text-sm transition-all bg-slate-100 text-slate-700 hover:bg-slate-200">
+                    💃 Juego de Baile
+                </button>
+            </div>
+        </div>
+
+        <!-- Notificación flotante (sin alert) -->
+        <div id="toast" class="hidden fixed bottom-6 right-6 z-50 bg-slate-900 text-white px-5 py-3 rounded-2xl shadow-xl font-medium text-sm flex items-center gap-2 transition-all">
+            <span id="toastIcon">🎉</span>
+            <span id="toastMsg">¡Excelente!</span>
+        </div>
+
+        <!-- SECCIÓN 1: REGIONES DE COLOMBIA -->
+        <section id="tab-regiones" class="tab-content">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <!-- Lista de tarjetas de regiones -->
+                <div class="lg:col-span-7 grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4" id="regionsGrid">
+                <button onclick="selectRegion('andina')" class="p-4 sm:p-5 rounded-3xl text-left transition-all border-2 flex flex-col justify-between min-h-[130px] shadow-sm hover:shadow-md bg-gradient-to-br from-emerald-500 to-green-600 text-white border-transparent scale-[1.02]">
+                    <span class="text-3xl sm:text-4xl mb-2">⛰️</span>
+                    <div>
+                        <p class="font-playful font-bold text-sm sm:text-base leading-tight">Región Andina</p>
+                        <p class="text-[11px] opacity-85 mt-0.5 truncate">Bambuco y Sanjuanero</p>
+                    </div>
+                </button>
+            
+                <button onclick="selectRegion('caribe')" class="p-4 sm:p-5 rounded-3xl text-left transition-all border-2 flex flex-col justify-between min-h-[130px] shadow-sm hover:shadow-md bg-white text-slate-800 border-slate-200 hover:border-amber-300">
+                    <span class="text-3xl sm:text-4xl mb-2">🏖️</span>
+                    <div>
+                        <p class="font-playful font-bold text-sm sm:text-base leading-tight">Región Caribe</p>
+                        <p class="text-[11px] opacity-85 mt-0.5 truncate">Cumbia y Mapalé</p>
+                    </div>
+                </button>
+            
+                <button onclick="selectRegion('pacifica')" class="p-4 sm:p-5 rounded-3xl text-left transition-all border-2 flex flex-col justify-between min-h-[130px] shadow-sm hover:shadow-md bg-white text-slate-800 border-slate-200 hover:border-amber-300">
+                    <span class="text-3xl sm:text-4xl mb-2">🐋</span>
+                    <div>
+                        <p class="font-playful font-bold text-sm sm:text-base leading-tight">Región Pacífica</p>
+                        <p class="text-[11px] opacity-85 mt-0.5 truncate">Currulao y Abaulado</p>
+                    </div>
+                </button>
+            
+                <button onclick="selectRegion('orinoquia')" class="p-4 sm:p-5 rounded-3xl text-left transition-all border-2 flex flex-col justify-between min-h-[130px] shadow-sm hover:shadow-md bg-white text-slate-800 border-slate-200 hover:border-amber-300">
+                    <span class="text-3xl sm:text-4xl mb-2">🐎</span>
+                    <div>
+                        <p class="font-playful font-bold text-sm sm:text-base leading-tight">Región Orinoquía</p>
+                        <p class="text-[11px] opacity-85 mt-0.5 truncate">Joropo</p>
+                    </div>
+                </button>
+            
+                <button onclick="selectRegion('amazonia')" class="p-4 sm:p-5 rounded-3xl text-left transition-all border-2 flex flex-col justify-between min-h-[130px] shadow-sm hover:shadow-md bg-white text-slate-800 border-slate-200 hover:border-amber-300">
+                    <span class="text-3xl sm:text-4xl mb-2">🦜</span>
+                    <div>
+                        <p class="font-playful font-bold text-sm sm:text-base leading-tight">Región Amazonía</p>
+                        <p class="text-[11px] opacity-85 mt-0.5 truncate">Betsknaté y danzas indígenas</p>
+                    </div>
+                </button>
+            
+                <button onclick="selectRegion('insular')" class="p-4 sm:p-5 rounded-3xl text-left transition-all border-2 flex flex-col justify-between min-h-[130px] shadow-sm hover:shadow-md bg-white text-slate-800 border-slate-200 hover:border-amber-300">
+                    <span class="text-3xl sm:text-4xl mb-2">🏝️</span>
+                    <div>
+                        <p class="font-playful font-bold text-sm sm:text-base leading-tight">Región Insular</p>
+                        <p class="text-[11px] opacity-85 mt-0.5 truncate">Schottische, Calipso y Reggae</p>
+                    </div>
+                </button>
+            </div>
+
+                <!-- Panel de detalle de la región seleccionada -->
+                <div class="lg:col-span-5 bg-white rounded-3xl p-6 shadow-md border border-slate-200 flex flex-col justify-between" id="regionDetail">
+                <div>
+                    <div class="flex items-center justify-between mb-3">
+                        <span class="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">Región de Colombia</span>
+                        <span class="text-4xl">⛰️</span>
+                    </div>
+                    <h2 class="text-2xl sm:text-3xl font-bold text-slate-900 mb-4">Región Andina</h2>
+                    <div class="space-y-3 text-sm">
+                        <div class="bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                            <p class="font-bold text-slate-700 mb-0.5">💃 Bailes típicos:</p>
+                            <p class="text-slate-600">Bambuco y Sanjuanero</p>
+                        </div>
+                        <div class="bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                            <p class="font-bold text-slate-700 mb-0.5">🎶 Instrumentos:</p>
+                            <p class="text-slate-600">Tiple, Bandola, Guitarra y Tambora</p>
+                        </div>
+                        <div class="bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                            <p class="font-bold text-slate-700 mb-0.5">👗 Traje tradicional:</p>
+                            <p class="text-slate-600">Falda larga colorida con flores, blusa de boleros, sombrero y alpargatas.</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="mt-5 pt-4 border-t border-slate-100">
+                    <div class="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 mb-3">
+                        <p class="text-xs font-bold text-amber-800 uppercase mb-1">Reto de Baile:</p>
+                        <p class="text-sm text-amber-900 font-medium">¡Haz un paso de Sanjuanero imaginando que mueves tu sombrero en el aire!</p>
+                    </div>
+                    <button onclick="addScore(10, '¡Reto de la Región Andina completado!')" class="w-full py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-green-600 text-white font-playful font-bold shadow-md hover:opacity-95 active:scale-95 transition-all">
+                        ✅ ¡Ya hice el paso de baile! (+10 ⭐)
+                    </button>
+                </div>
+            </div>
+            </div>
+        </section>
+
+        <!-- SECCIÓN 2: LABORATORIO DE RITMOS -->
+        <section id="tab-ritmos" class="tab-content hidden">
+            <div class="bg-white rounded-3xl p-6 sm:p-8 shadow-md border border-slate-200">
+                <div class="text-center mb-6">
+                    <h2 class="text-2xl sm:text-3xl font-bold text-slate-900 mb-2">🥁 Laboratorio de Ritmos Colombianos</h2>
+                    <p class="text-slate-600 text-sm">Toca cada instrumento para escuchar su sonido o activa el botón de ritmo típico.</p>
+                </div>
+
+                <!-- Botones de instrumentos -->
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-8">
+                    <button onclick="playInstrument('tambora')" class="group bg-gradient-to-br from-amber-400 to-orange-500 hover:from-amber-500 hover:to-orange-600 text-white p-5 rounded-2xl shadow-md active:scale-95 transition-all flex flex-col items-center gap-2">
+                        <span class="text-4xl group-hover:scale-110 transition-transform">🥁</span>
+                        <span class="font-playful font-bold text-lg">Tambora</span>
+                        <span class="text-xs opacity-90">Sonido grave</span>
+                    </button>
+                    <button onclick="playInstrument('maracas')" class="group bg-gradient-to-br from-emerald-400 to-teal-500 hover:from-emerald-500 hover:to-teal-600 text-white p-5 rounded-2xl shadow-md active:scale-95 transition-all flex flex-col items-center gap-2">
+                        <span class="text-4xl group-hover:scale-110 transition-transform">🪇</span>
+                        <span class="font-playful font-bold text-lg">Maracas</span>
+                        <span class="text-xs opacity-90">Sonido suave</span>
+                    </button>
+                    <button onclick="playInstrument('tiple')" class="group bg-gradient-to-br from-blue-500 to-indigo-600 hover:from-blue-600 hover:to-indigo-700 text-white p-5 rounded-2xl shadow-md active:scale-95 transition-all flex flex-col items-center gap-2">
+                        <span class="text-4xl group-hover:scale-110 transition-transform">🎸</span>
+                        <span class="font-playful font-bold text-lg">Tiple / Arpa</span>
+                        <span class="text-xs opacity-90">Cuerda alegre</span>
+                    </button>
+                    <button onclick="playInstrument('gaita')" class="group bg-gradient-to-br from-rose-500 to-red-600 hover:from-rose-600 hover:to-red-700 text-white p-5 rounded-2xl shadow-md active:scale-95 transition-all flex flex-col items-center gap-2">
+                        <span class="text-4xl group-hover:scale-110 transition-transform">🪈</span>
+                        <span class="font-playful font-bold text-lg">Gaita</span>
+                        <span class="text-xs opacity-90">Viento caribeño</span>
+                    </button>
+                </div>
+
+                <!-- Patrones de ritmo -->
+                <div class="bg-slate-50 rounded-2xl p-5 border border-slate-200">
+                    <h3 class="font-playful font-bold text-lg text-slate-800 mb-3 text-center">Reproduce un ritmo típico:</h3>
+                    <div class="flex flex-wrap justify-center gap-3">
+                        <button onclick="playRhythmPattern('cumbia')" class="px-5 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-playful font-semibold shadow-sm transition-all">
+                            ▶️ Ritmo de Cumbia
+                        </button>
+                        <button onclick="playRhythmPattern('joropo')" class="px-5 py-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-playful font-semibold shadow-sm transition-all">
+                            ▶️ Ritmo de Joropo
+                        </button>
+                        <button onclick="playRhythmPattern('bambuco')" class="px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-playful font-semibold shadow-sm transition-all">
+                            ▶️ Ritmo de Bambuco
+                        </button>
+                        <button onclick="stopRhythm()" class="px-5 py-3 rounded-xl bg-slate-700 hover:bg-slate-800 text-white font-playful font-semibold shadow-sm transition-all">
+                            ⏹️ Detener
+                        </button>
+                    </div>
+                    <p id="rhythmStatus" class="text-center text-sm text-slate-500 mt-3 font-medium">Selecciona un ritmo para empezar a bailar.</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- SECCIÓN 3: TRIVIA CULTURAL -->
+        <section id="tab-trivia" class="tab-content hidden">
+            <div class="max-w-3xl mx-auto bg-white rounded-3xl p-6 sm:p-8 shadow-md border border-slate-200">
+                <div class="flex items-center justify-between mb-4">
+                    <span class="px-3 py-1 rounded-full bg-blue-100 text-blue-700 text-xs font-bold uppercase" id="triviaCounter">Pregunta 1 de 6</span>
+                    <button onclick="resetTrivia()" class="text-xs font-semibold text-slate-500 hover:text-slate-800 underline">Reiniciar Trivia</button>
+                </div>
+
+                <div id="triviaCard">
+                <h3 class="text-xl sm:text-2xl font-playful font-bold text-slate-900 mb-6">¿En qué región de Colombia se baila el Joropo con arpa, cuatro y maracas?</h3>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+                    
+                        <button onclick="answerTrivia(0)" id="opt-0" class="p-4 rounded-2xl border-2 border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 text-left font-semibold text-slate-800 transition-all">
+                            Región Caribe
+                        </button>
+                    
+                        <button onclick="answerTrivia(1)" id="opt-1" class="p-4 rounded-2xl border-2 border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 text-left font-semibold text-slate-800 transition-all">
+                            Región Orinoquía
+                        </button>
+                    
+                        <button onclick="answerTrivia(2)" id="opt-2" class="p-4 rounded-2xl border-2 border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 text-left font-semibold text-slate-800 transition-all">
+                            Región Insular
+                        </button>
+                    
+                        <button onclick="answerTrivia(3)" id="opt-3" class="p-4 rounded-2xl border-2 border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 text-left font-semibold text-slate-800 transition-all">
+                            Región Amazonía
+                        </button>
+                    
+                </div>
+                <div id="triviaFeedback" class="hidden p-4 rounded-2xl text-sm font-medium mt-4"></div>
+            </div>
+            </div>
+        </section>
+
+        <!-- SECCIÓN 4: JUEGO DE BAILE (SIMÓN DICE) -->
+        <section id="tab-baile" class="tab-content hidden">
+            <div class="max-w-3xl mx-auto bg-white rounded-3xl p-6 sm:p-8 shadow-md border border-slate-200 text-center">
+                <h2 class="text-2xl sm:text-3xl font-bold text-slate-900 mb-2">💃 ¡Sigue la Coreografía!</h2>
+                <p class="text-slate-600 text-sm mb-5">Observa y escucha la secuencia de pasos de baile, luego repítela en el mismo orden.</p>
+
+                <div class="flex flex-wrap items-center justify-center gap-4 mb-6">
+                    <div class="bg-amber-50 border border-amber-200 px-4 py-2 rounded-xl">
+                        <span class="text-xs text-amber-700 font-semibold uppercase block">Nivel</span>
+                        <span id="danceLevel" class="text-xl font-playful font-bold text-amber-800">1</span>
+                    </div>
+                    <button onclick="startDanceGame()" id="startDanceBtn" class="px-6 py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white font-playful font-bold shadow-md transition-all">
+                        ▶️ ¡Empezar a Bailar!
+                    </button>
+                </div>
+
+                <p id="danceStatus" class="text-sm font-semibold text-blue-700 mb-5 h-6">Presiona "Empezar a Bailar" para ver el primer paso.</p>
+
+                <!-- Tablero de 4 pasos de baile -->
+                <div class="grid grid-cols-2 gap-4 max-w-md mx-auto">
+                    <button onclick="handleDanceInput(0)" id="dance-pad-0" class="dance-pad p-6 rounded-3xl bg-amber-400 hover:bg-amber-500 text-white shadow-md transition-all flex flex-col items-center gap-1 border-b-4 border-amber-600 active:border-b-0 active:translate-y-1">
+                        <span class="text-4xl">🙌</span>
+                        <span class="font-playful font-bold">Arriba</span>
+                    </button>
+                    <button onclick="handleDanceInput(1)" id="dance-pad-1" class="dance-pad p-6 rounded-3xl bg-blue-500 hover:bg-blue-600 text-white shadow-md transition-all flex flex-col items-center gap-1 border-b-4 border-blue-700 active:border-b-0 active:translate-y-1">
+                        <span class="text-4xl">🔄</span>
+                        <span class="font-playful font-bold">Vuelta</span>
+                    </button>
+                    <button onclick="handleDanceInput(2)" id="dance-pad-2" class="dance-pad p-6 rounded-3xl bg-red-500 hover:bg-red-600 text-white shadow-md transition-all flex flex-col items-center gap-1 border-b-4 border-red-700 active:border-b-0 active:translate-y-1">
+                        <span class="text-4xl">👏</span>
+                        <span class="font-playful font-bold">Palmas</span>
+                    </button>
+                    <button onclick="handleDanceInput(3)" id="dance-pad-3" class="dance-pad p-6 rounded-3xl bg-emerald-500 hover:bg-emerald-600 text-white shadow-md transition-all flex flex-col items-center gap-1 border-b-4 border-emerald-700 active:border-b-0 active:translate-y-1">
+                        <span class="text-4xl">🦶</span>
+                        <span class="font-playful font-bold">Zapateo</span>
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- Pie de página -->
+        <footer class="text-center mt-8 text-xs text-slate-500">
+            Creado con amor para jugar, aprender y bailar al ritmo de Colombia.
+        </footer>
+    </div>
+
+    <script>
+        // ===========================
+        // ESTADO GLOBAL Y DATOS
+        // ===========================
+        let score = 0;
+
+        const regionsData = [
+            {
+                id: 'andina',
+                name: 'Región Andina',
+                emoji: '⛰️',
+                color: 'from-emerald-500 to-green-600',
+                badge: 'bg-emerald-100 text-emerald-800',
+                dance: 'Bambuco y Sanjuanero',
+                instruments: 'Tiple, Bandola, Guitarra y Tambora',
+                costume: 'Falda larga colorida con flores, blusa de boleros, sombrero y alpargatas.',
+                challenge: '¡Haz un paso de Sanjuanero imaginando que mueves tu sombrero en el aire!'
+            },
+            {
+                id: 'caribe',
+                name: 'Región Caribe',
+                emoji: '🏖️',
+                color: 'from-amber-400 to-yellow-500',
+                badge: 'bg-amber-100 text-amber-800',
+                dance: 'Cumbia y Mapalé',
+                instruments: 'Tambora, Llamador, Alegre, Gaitas y Maracas',
+                costume: 'Pollera amplia para mover con las manos, sombrero vueltiao y velas encendidas.',
+                challenge: '¡Mueve las caderas suavemente mientras das dos aplausos al ritmo de la cumbia!'
+            },
+            {
+                id: 'pacifica',
+                name: 'Región Pacífica',
+                emoji: '🐋',
+                color: 'from-blue-500 to-cyan-600',
+                badge: 'bg-blue-100 text-blue-800',
+                dance: 'Currulao y Abaulado',
+                instruments: 'Marimba de Chonta, Cununos, Bombos y Guasá',
+                costume: 'Ropa fresca y muy colorida con pañuelos blancos que se agitan al bailar.',
+                challenge: '¡Agita una mano como si tuvieras un pañuelo blanco al ritmo de la marimba!'
+            },
+            {
+                id: 'orinoquia',
+                name: 'Región Orinoquía',
+                emoji: '🐎',
+                color: 'from-orange-500 to-amber-600',
+                badge: 'bg-orange-100 text-orange-800',
+                dance: 'Joropo',
+                instruments: 'Arpa llanera, Cuatro y Maracas',
+                costume: 'Liqui liqui blanco o negro con sombrero pelo e’ guama y falda de vuelos.',
+                challenge: '¡Haz un zapateo rápido durante 5 segundos como un bailador de joropo!'
+            },
+            {
+                id: 'amazonia',
+                name: 'Región Amazonía',
+                emoji: '🦜',
+                color: 'from-teal-500 to-emerald-700',
+                badge: 'bg-teal-100 text-teal-800',
+                dance: 'Betsknaté y danzas indígenas',
+                instruments: 'Flautas de carrizo, Tambores y Sonajeros de semillas',
+                costume: 'Accesorios tejidos con fibras naturales, semillas y pinturas tradicionales.',
+                challenge: '¡Camina en círculo suavemente imitando el vuelo de un guacamayo!'
+            },
+            {
+                id: 'insular',
+                name: 'Región Insular',
+                emoji: '🏝️',
+                color: 'from-indigo-500 to-sky-500',
+                badge: 'bg-indigo-100 text-indigo-800',
+                dance: 'Schottische, Calipso y Reggae',
+                instruments: 'Quijada de caballo, Tináfono, Guitarra y Maracas',
+                costume: 'Trajes isleños alegres con encajes, colores del mar y sombreros de paja.',
+                challenge: '¡Da un saltito alegre hacia la izquierda y otro hacia la derecha con una gran sonrisa!'
+            }
+        ];
+
+        const triviaQuestions = [
+            {
+                question: '¿En qué región de Colombia se baila el Joropo con arpa, cuatro y maracas?',
+                options: ['Región Caribe', 'Región Orinoquía', 'Región Insular', 'Región Amazonía'],
+                answer: 1,
+                fact: '¡Exacto! El Joropo es el baile más representativo de los Llanos Orientales (Orinoquía).'
+            },
+            {
+                question: '¿Cuál es el sombrero típico que se usa en la Cumbia de la Región Caribe?',
+                options: ['Sombrero Vueltiao', 'Gorro de lana', 'Boina', 'Sombrero de copa'],
+                answer: 0,
+                fact: '¡Muy bien! El sombrero vueltiao es símbolo de la cultura Caribe y de toda Colombia.'
+            },
+            {
+                question: '¿Qué instrumento de madera es el alma del Currulao en la Región Pacífica?',
+                options: ['Piano', 'Violín', 'Marimba de Chonta', 'Trompeta'],
+                answer: 2,
+                fact: '¡Correcto! La marimba de chonta es llamada el "piano de la selva".'
+            },
+            {
+                question: 'El Bambuco y el Sanjuanero son bailes tradicionales de la región:',
+                options: ['Andina', 'Insular', 'Caribe', 'Pacífica'],
+                answer: 0,
+                fact: '¡Así es! En la Región Andina se bailan el bambuco, el pasillo y el sanjuanero.'
+            },
+            {
+                question: '¿Qué instrumento típico del Caribe suena moviendo semillas dentro de un totumo?',
+                options: ['Acordeón', 'Maracas', 'Arpa', 'Tiple'],
+                answer: 1,
+                fact: '¡Genial! Las maracas acompañan tanto a la cumbia como al joropo.'
+            },
+            {
+                question: '¿Qué región de Colombia está formada por islas como San Andrés y Providencia?',
+                options: ['Región Pacífica', 'Región Amazonía', 'Región Insular', 'Región Orinoquía'],
+                answer: 2,
+                fact: '¡Excelente! La Región Insular es famosa por su mar de siete colores y ritmos como el calipso.'
+            }
+        ];
+
+        // ===========================
+        // FUNCIONES DE UTILIDAD Y UI
+        // ===========================
+        function addScore(points, message = '¡Ganaste puntos!') {
+            score += points;
+            document.getElementById('scoreDisplay').textContent = score;
+            showToast('⭐', `+${points} estrellas: ${message}`);
+        }
+
+        function showToast(icon, message) {
+            const toast = document.getElementById('toast');
+            document.getElementById('toastIcon').textContent = icon;
+            document.getElementById('toastMsg').textContent = message;
+            toast.classList.remove('hidden');
+            clearTimeout(window.toastTimer);
+            window.toastTimer = setTimeout(() => {
+                toast.classList.add('hidden');
+            }, 3000);
+        }
+
+        function switchTab(tabId) {
+            stopRhythm();
+            document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden'));
+            document.getElementById(`tab-${tabId}`).classList.remove('hidden');
+
+            document.querySelectorAll('.tab-btn').forEach(btn => {
+                if (btn.dataset.tab === tabId) {
+                    btn.className = 'tab-btn px-4 py-2.5 rounded-xl font-playful font-semibold text-sm transition-all bg-blue-600 text-white shadow-md';
+                } else {
+                    btn.className = 'tab-btn px-4 py-2.5 rounded-xl font-playful font-semibold text-sm transition-all bg-slate-100 text-slate-700 hover:bg-slate-200';
+                }
+            });
+        }
+
+        // ===========================
+        // SECCIÓN 1: REGIONES
+        // ===========================
+        let selectedRegionId = 'andina';
+
+        function renderRegions() {
+            const grid = document.getElementById('regionsGrid');
+            grid.innerHTML = regionsData.map(r => `
+                <button onclick="selectRegion('${r.id}')" class="p-4 sm:p-5 rounded-3xl text-left transition-all border-2 flex flex-col justify-between min-h-[130px] shadow-sm hover:shadow-md ${
+                    r.id === selectedRegionId
+                    ? `bg-gradient-to-br ${r.color} text-white border-transparent scale-[1.02]`
+                    : 'bg-white text-slate-800 border-slate-200 hover:border-amber-300'
+                }">
+                    <span class="text-3xl sm:text-4xl mb-2">${r.emoji}</span>
+                    <div>
+                        <p class="font-playful font-bold text-sm sm:text-base leading-tight">${r.name}</p>
+                        <p class="text-[11px] opacity-85 mt-0.5 truncate">${r.dance}</p>
+                    </div>
+                </button>
+            `).join('');
+
+            const active = regionsData.find(r => r.id === selectedRegionId);
+            document.getElementById('regionDetail').innerHTML = `
+                <div>
+                    <div class="flex items-center justify-between mb-3">
+                        <span class="px-3 py-1 rounded-full text-xs font-bold ${active.badge}">Región de Colombia</span>
+                        <span class="text-4xl">${active.emoji}</span>
+                    </div>
+                    <h2 class="text-2xl sm:text-3xl font-bold text-slate-900 mb-4">${active.name}</h2>
+                    <div class="space-y-3 text-sm">
+                        <div class="bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                            <p class="font-bold text-slate-700 mb-0.5">💃 Bailes típicos:</p>
+                            <p class="text-slate-600">${active.dance}</p>
+                        </div>
+                        <div class="bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                            <p class="font-bold text-slate-700 mb-0.5">🎶 Instrumentos:</p>
+                            <p class="text-slate-600">${active.instruments}</p>
+                        </div>
+                        <div class="bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                            <p class="font-bold text-slate-700 mb-0.5">👗 Traje tradicional:</p>
+                            <p class="text-slate-600">${active.costume}</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="mt-5 pt-4 border-t border-slate-100">
+                    <div class="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 mb-3">
+                        <p class="text-xs font-bold text-amber-800 uppercase mb-1">Reto de Baile:</p>
+                        <p class="text-sm text-amber-900 font-medium">${active.challenge}</p>
+                    </div>
+                    <button onclick="addScore(10, '¡Reto de la ${active.name} completado!')" class="w-full py-3 rounded-2xl bg-gradient-to-r ${active.color} text-white font-playful font-bold shadow-md hover:opacity-95 active:scale-95 transition-all">
+                        ✅ ¡Ya hice el paso de baile! (+10 ⭐)
+                    </button>
+                </div>
+            `;
+        }
+
+        function selectRegion(id) {
+            selectedRegionId = id;
+            renderRegions();
+        }
+
+        // ===========================
+        // SECCIÓN 2: SONIDO Y RITMOS (TONE.JS)
+        // ===========================
+        let audioReady = false;
+        let rhythmInterval = null;
+
+        async function initAudio() {
+            if (!audioReady) {
+                await Tone.start();
+                audioReady = true;
+            }
+        }
+
+        async function playInstrument(type) {
+            await initAudio();
+            const now = Tone.now();
+            if (type === 'tambora') {
+                const drum = new Tone.MembraneSynth().toDestination();
+                drum.triggerAttackRelease('C2', '8n', now);
+            } else if (type === 'maracas') {
+                const noise = new Tone.NoiseSynth({
+                    noise: { type: 'white' },
+                    envelope: { attack: 0.005, decay: 0.08, sustain: 0 }
+                }).toDestination();
+                noise.volume.value = -8;
+                noise.triggerAttackRelease('16n', now);
+            } else if (type === 'tiple') {
+                const synth = new Tone.PluckSynth().toDestination();
+                synth.triggerAttack('E4', now);
+            } else if (type === 'gaita') {
+                const flute = new Tone.Synth({
+                    oscillator: { type: 'triangle' },
+                    envelope: { attack: 0.05, decay: 0.1, sustain: 0.4, release: 0.2 }
+                }).toDestination();
+                flute.triggerAttackRelease('G5', '8n', now);
+            }
+        }
+
+        async function playRhythmPattern(patternName) {
+            await initAudio();
+            stopRhythm();
+
+            const status = document.getElementById('rhythmStatus');
+            let step = 0;
+
+            if (patternName === 'cumbia') {
+                status.textContent = '🎵 Sonando: Ritmo de Cumbia (¡Caminadito y sabroso!)';
+                rhythmInterval = setInterval(() => {
+                    if (step % 4 === 0) playInstrument('tambora');
+                    if (step % 2 === 1) playInstrument('maracas');
+                    if (step % 4 === 2) playInstrument('gaita');
+                    step++;
+                }, 320);
+            } else if (patternName === 'joropo') {
+                status.textContent = '🎵 Sonando: Ritmo de Joropo (¡A zapatear!)';
+                rhythmInterval = setInterval(() => {
+                    if (step % 3 === 0) playInstrument('tambora');
+                    if (step % 3 === 1 || step % 3 === 2) playInstrument('maracas');
+                    if (step % 6 === 0 || step % 6 === 2 || step % 6 === 4) playInstrument('tiple');
+                    step++;
+                }, 220);
+            } else if (patternName === 'bambuco') {
+                status.textContent = '🎵 Sonando: Ritmo de Bambuco (¡Con pañuelo en mano!)';
+                rhythmInterval = setInterval(() => {
+                    if (step % 6 === 0) playInstrument('tambora');
+                    if (step % 6 === 2 || step % 6 === 4) playInstrument('tiple');
+                    if (step % 6 === 3) playInstrument('maracas');
+                    step++;
+                }, 280);
+            }
+        }
+
+        function stopRhythm() {
+            if (rhythmInterval) {
+                clearInterval(rhythmInterval);
+                rhythmInterval = null;
+                document.getElementById('rhythmStatus').textContent = 'Ritmo detenido. Elige otro para seguir bailando.';
+            }
+        }
+
+        // ===========================
+        // SECCIÓN 3: TRIVIA
+        // ===========================
+        let currentQuestion = 0;
+        let answered = false;
+
+        function renderTrivia() {
+            const card = document.getElementById('triviaCard');
+            const counter = document.getElementById('triviaCounter');
+
+            if (currentQuestion >= triviaQuestions.length) {
+                counter.textContent = '¡Completado!';
+                card.innerHTML = `
+                    <div class="text-center py-6">
+                        <div class="text-6xl mb-3">🏆</div>
+                        <h3 class="text-2xl font-playful font-bold text-slate-900 mb-2">¡Felicitaciones, experto en Colombia!</h3>
+                        <p class="text-slate-600 mb-6">Respondiste todas las preguntas de la trivia cultural.</p>
+                        <button onclick="resetTrivia()" class="px-6 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-playful font-bold shadow-md">
+                            🔄 Jugar de nuevo
+                        </button>
+                    </div>
+                `;
+                return;
+            }
+
+            const q = triviaQuestions[currentQuestion];
+            counter.textContent = `Pregunta ${currentQuestion + 1} de ${triviaQuestions.length}`;
+            answered = false;
+
+            card.innerHTML = `
+                <h3 class="text-xl sm:text-2xl font-playful font-bold text-slate-900 mb-6">${q.question}</h3>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+                    ${q.options.map((opt, idx) => `
+                        <button onclick="answerTrivia(${idx})" id="opt-${idx}" class="p-4 rounded-2xl border-2 border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 text-left font-semibold text-slate-800 transition-all">
+                            ${opt}
+                        </button>
+                    `).join('')}
+                </div>
+                <div id="triviaFeedback" class="hidden p-4 rounded-2xl text-sm font-medium mt-4"></div>
+            `;
+        }
+
+        function answerTrivia(selectedIdx) {
+            if (answered) return;
+            answered = true;
+
+            const q = triviaQuestions[currentQuestion];
+            const feedback = document.getElementById('triviaFeedback');
+
+            if (selectedIdx === q.answer) {
+                document.getElementById(`opt-${selectedIdx}`).className = 'p-4 rounded-2xl border-2 border-emerald-500 bg-emerald-100 text-left font-bold text-emerald-900';
+                feedback.className = 'p-4 rounded-2xl text-sm font-medium mt-4 bg-emerald-50 text-emerald-800 border border-emerald-200 flex items-center justify-between gap-3 flex-wrap';
+                feedback.innerHTML = `<span>🎉 ${q.fact}</span><button onclick="nextTrivia()" class="px-4 py-2 bg-emerald-600 text-white rounded-xl font-bold text-xs">Siguiente ➡️</button>`;
+                addScore(15, '¡Respuesta correcta!');
+            } else {
+                document.getElementById(`opt-${selectedIdx}`).className = 'p-4 rounded-2xl border-2 border-red-400 bg-red-100 text-left font-bold text-red-900';
+                document.getElementById(`opt-${q.answer}`).className = 'p-4 rounded-2xl border-2 border-emerald-500 bg-emerald-50 text-left font-bold text-emerald-900';
+                feedback.className = 'p-4 rounded-2xl text-sm font-medium mt-4 bg-red-50 text-red-800 border border-red-200 flex items-center justify-between gap-3 flex-wrap';
+                feedback.innerHTML = `<span>😅 Casi... ${q.fact}</span><button onclick="nextTrivia()" class="px-4 py-2 bg-slate-800 text-white rounded-xl font-bold text-xs">Siguiente ➡️</button>`;
+            }
+        }
+
+        function nextTrivia() {
+            currentQuestion++;
+            renderTrivia();
+        }
+
+        function resetTrivia() {
+            currentQuestion = 0;
+            renderTrivia();
+        }
+
+        // ===========================
+        // SECCIÓN 4: JUEGO DE BAILE (SECUENCIA)
+        // ===========================
+        const danceNotes = ['C4', 'E4', 'G4', 'C5'];
+        let danceSequence = [];
+        let playerSequence = [];
+        let dancePlaying = false;
+        let waitingForPlayer = false;
+
+        async function playPad(index) {
+            await initAudio();
+            const pad = document.getElementById(`dance-pad-${index}`);
+            pad.classList.add('dance-active');
+            setTimeout(() => pad.classList.remove('dance-active'), 350);
+
+            const synth = new Tone.Synth({ oscillator: { type: 'sine' } }).toDestination();
+            synth.triggerAttackRelease(danceNotes[index], '8n');
+        }
+
+        function startDanceGame() {
+            danceSequence = [];
+            playerSequence = [];
+            dancePlaying = true;
+            document.getElementById('danceLevel').textContent = '1';
+            document.getElementById('startDanceBtn').textContent = '🔄 Reiniciar';
+            nextDanceRound();
+        }
+
+        function nextDanceRound() {
+            waitingForPlayer = false;
+            playerSequence = [];
+            danceSequence.push(Math.floor(Math.random() * 4));
+            document.getElementById('danceLevel').textContent = danceSequence.length;
+            document.getElementById('danceStatus').textContent = '👀 Observa los pasos de baile...';
+
+            let i = 0;
+            const interval = setInterval(() => {
+                playPad(danceSequence[i]);
+                i++;
+                if (i >= danceSequence.length) {
+                    clearInterval(interval);
+                    setTimeout(() => {
+                        waitingForPlayer = true;
+                        document.getElementById('danceStatus').textContent = '💃 ¡Tu turno! Repite la secuencia.';
+                    }, 450);
+                }
+            }, 650);
+        }
+
+        function handleDanceInput(index) {
+            if (!dancePlaying || !waitingForPlayer) return;
+            playPad(index);
+            playerSequence.push(index);
+
+            const currentStep = playerSequence.length - 1;
+            if (playerSequence[currentStep] !== danceSequence[currentStep]) {
+                waitingForPlayer = false;
+                dancePlaying = false;
+                document.getElementById('danceStatus').textContent = '😅 ¡Ups! Te equivocaste de paso. Inténtalo de nuevo.';
+                showToast('🎶', '¡Buen intento! Vuelve a presionar Reiniciar.');
+                return;
+            }
+
+            if (playerSequence.length === danceSequence.length) {
+                waitingForPlayer = false;
+                addScore(20, `¡Nivel ${danceSequence.length} de baile superado!`);
+                document.getElementById('danceStatus').textContent = '🎉 ¡Muy bien! Prepárate para el siguiente paso...';
+                setTimeout(nextDanceRound, 1000);
+            }
+        }
+
+        // Inicialización al cargar la página
+        window.onload = () => {
+            renderRegions();
+            renderTrivia();
+        };
+
+        // Función para descargar este mismo archivo como recurso HTML
+        function downloadHtmlResource() {
+            const htmlContent = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+            const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'jugando_y_bailando_colombia.html';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            showToast('📥', '¡Archivo HTML descargado! Ya puedes subirlo a tu plataforma.');
+        }
+    </script>
+
+</body></html>
